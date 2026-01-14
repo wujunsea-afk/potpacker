@@ -1,16 +1,20 @@
 [package]
 name = "potpacker"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["wuj"]
-description = "A command-line packaging tool for pot directories"
+description = "A command-line packaging tool for pot directories with 7z compression and ED25519 signing"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
-zip = "2"
+sevenz-rust = "0.6"
 walkdir = "2"
 log = "0.4"
 env_logger = "0.11"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+base64 = "0.22"
+tempfile = "3"

@@ -2,22 +2,23 @@
 
 ## 1. 概述
 
-PotPacker 是一个命令行工具，用于扫描指定的 owner 目录，并将符合条件的 pot 组件打包成 `.ppk` 归档文件。
+PotPacker 是一个命令行工具，用于扫描指定的 owner 目录，并将符合条件的 pot 组件打包成带数字签名的 `.ppk` 归档文件。
 
 ### 1.1 核心功能
 
 - 扫描 owner 目录下的子目录（potname）
 - 解析 `pot.yml` 配置文件
-- 验证目录名与配置字段的匹配关系
-- 生成 ZIP 格式的 `.ppk` 归档包
+- 使用 7z 格式压缩
+- 使用 ED25519 算法签名
+- 生成自定义 PPK 容器格式
 
 ### 1.2 技术栈
 
 - **语言**: Rust 2021 Edition
 - **命令行解析**: clap 4.x（derive 宏模式）
 - **YAML 解析**: serde_yaml 0.9
-- **ZIP 压缩**: zip 2.x
-- **目录遍历**: walkdir 2.x
+- **7z 压缩**: sevenz-rust 0.6
+- **数字签名**: ed25519-dalek 2.x
 - **日志框架**: log 0.4 + env_logger 0.11
 - **错误处理**: anyhow 1.x
 
@@ -30,15 +31,41 @@ src/
 ├── main.rs          # 程序入口、命令行解析、流程控制
 ├── config.rs        # pot.yml 配置结构定义与解析
 ├── scanner.rs       # 目录扫描与匹配逻辑
-└── packer.rs        # ZIP 打包逻辑
+├── packer.rs        # 7z 压缩 + PPK 容器打包
+├── format.rs        # PPK 文件格式定义
+└── sign.rs          # ED25519 签名/验签
 ```
 
-### 2.2 数据流
+### 2.2 PPK 文件格式
+
+```
+偏移量  长度    字段
+─────────────────────────────────
+0x00    4       MAGIC: "PPK\x00"
+0x04    1       VERSION: 0x01
+0x05    1       FLAGS: 保留
+0x06    1       SIGN_ALGO: 0x01 = ED25519
+0x07    1       保留
+0x08    8       CONTENT_LEN: 7z 数据长度 (小端序)
+0x10    64      SIGNATURE: ED25519 签名
+0x50    16      保留（填充到 96 bytes）
+─────────────────────────────────
+0x60    N       7z 压缩数据
+```
+
+**Header 大小**: 96 bytes (0x60)
+
+### 2.3 数据流
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                         命令行参数                               │
-│                   -p <owner_path> [-o <output>] [-v]            │
+│              potpacker -p <owner_path> -k <key> [-o <output>]        │
+└─────────────────────────────────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                       加载私钥 (sign)                            │
 └─────────────────────────────────────────────────────────────────┘
                                 │
                                 ▼
@@ -55,39 +82,13 @@ src/
                                 │
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                       扫描结果 ScanResult                        │
-│                                                                  │
-│  ScanResult {                                                    │
-│      owner: String,              // owner 名称                   │
-│      matched_dirs: Vec<MatchedDir>,                              │
-│  }                                                               │
-│                                                                  │
-│  MatchedDir {                                                    │
-│      path: PathBuf,              // 完整路径                     │
-│      owner: String,              // owner 名称                   │
-│      potname: String,            // potname 名称                 │
-│  }                                                               │
-└─────────────────────────────────────────────────────────────────┘
-                                │
-                                ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    确定输出文件名                                 │
-│                                                                  │
-│  if -o 参数存在:                                                 │
-│      output = 用户指定值                                         │
-│  else:                                                           │
-│      output = owner + ".ppk"                                     │
-└─────────────────────────────────────────────────────────────────┘
-                                │
-                                ▼
-┌─────────────────────────────────────────────────────────────────┐
 │                       打包 (packer)                              │
 │                                                                  │
-│  1. 创建 ZIP 写入器                                              │
-│  2. 遍历每个匹配目录                                              │
-│  3. 递归添加文件（跳过隐藏文件）                                   │
-│  4. 保留目录结构: owner/potname/...                              │
-│  5. 完成压缩，生成 .ppk 文件                                     │
+│  1. 复制文件到临时目录（保持 owner/potname 结构）                 │
+│  2. 使用 sevenz-rust 压缩到内存                                  │
+│  3. 使用 ED25519 私钥对 7z 数据签名                              │
+│  4. 写入 PPK Header（含签名）                                    │
+│  5. 写入 7z 数据                                                 │
 └─────────────────────────────────────────────────────────────────┘
                                 │
                                 ▼
@@ -98,122 +99,112 @@ src/
 
 ## 3. 模块详解
 
-### 3.1 config.rs - 配置模块
+### 3.1 format.rs - 格式模块
 
-**职责**: 定义 `pot.yml` 的数据结构并提供解析功能。
+**职责**: 定义 PPK 文件的 Header 结构和序列化/反序列化。
 
 ```rust
-/// pot.yml 配置结构
-pub struct PotConfig {
-    pub title: Option<String>,       // 沙箱标题
-    pub version: Option<String>,     // 版本号
-    pub description: Option<String>, // 描述信息
-    pub owner: String,               // 所有者（必须字段）
-    pub potname: String,             // pot 名称（必须字段）
-    pub env: Vec<EnvVar>,            // 环境变量列表
+pub struct PpkHeader {
+    pub magic: [u8; 4],           // "PPK\x00"
+    pub version: u8,               // 0x01
+    pub flags: u8,                 // 保留
+    pub sign_algo: u8,             // 0x01 = ED25519
+    pub content_len: u64,          // 7z 数据长度
+    pub signature: [u8; 64],       // ED25519 签名
 }
 
-/// 从文件加载配置
-impl PotConfig {
-    pub fn load(path: &Path) -> Result<Self>;
+impl PpkHeader {
+    pub fn new(content_len: u64, signature: [u8; 64]) -> Self;
+    pub fn to_bytes(&self) -> [u8; 96];
+    pub fn from_bytes(buf: &[u8; 96]) -> Result<Self>;
+    pub fn read_from<R: Read>(reader: &mut R) -> Result<Self>;
+    pub fn write_to<W: Write>(&self, writer: &mut W) -> Result<()>;
 }
 ```
 
-### 3.2 scanner.rs - 扫描模块
+### 3.2 sign.rs - 签名模块
 
-**职责**: 扫描 owner 目录，筛选符合条件的子目录。
+**职责**: ED25519 密钥生成、保存、加载、签名、验签。
 
 ```rust
-/// 匹配成功的目录信息
-pub struct MatchedDir {
-    pub path: PathBuf,    // 完整路径
-    pub owner: String,    // owner 名称
-    pub potname: String,  // potname 名称
+pub struct KeyPair {
+    pub signing_key: SigningKey,
+    pub verifying_key: VerifyingKey,
 }
 
-/// 扫描结果
-pub struct ScanResult {
-    pub owner: String,              // owner 名称
-    pub matched_dirs: Vec<MatchedDir>,
+impl KeyPair {
+    pub fn generate() -> Self;
+    pub fn save_private_key(&self, path: &Path) -> Result<()>;
+    pub fn save_public_key(&self, path: &Path) -> Result<()>;
 }
 
-/// 扫描 owner 目录，返回所有匹配的子目录
-pub fn scan(owner_path: &Path) -> Result<ScanResult>;
+pub fn load_private_key(path: &Path) -> Result<SigningKey>;
+pub fn load_public_key(path: &Path) -> Result<VerifyingKey>;
+pub fn sign(signing_key: &SigningKey, data: &[u8]) -> [u8; 64];
+pub fn verify(verifying_key: &VerifyingKey, data: &[u8], signature: &[u8; 64]) -> Result<()>;
 ```
-
-**扫描流程**:
-1. 验证指定路径存在且为目录
-2. 从路径获取 owner 名称
-3. 遍历子目录，跳过隐藏目录
-4. 检查 `pot.yml` 是否存在
-5. 解析 `pot.yml`，提取 `owner` 和 `potname`
-6. 验证 `owner` 与路径目录名是否匹配（区分大小写）
-7. 验证 `potname` 与子目录名是否匹配（区分大小写）
-8. 匹配成功则加入结果列表
 
 ### 3.3 packer.rs - 打包模块
 
-**职责**: 将匹配的目录打包成 ZIP 格式的 `.ppk` 文件。
+**职责**: 7z 压缩和 PPK 容器生成。
 
 ```rust
-/// 打包统计信息
-pub struct PackStats {
-    pub dir_count: usize,   // 目录数
-    pub file_count: usize,  // 文件数
-}
+pub fn create_ppk(
+    dirs: &[MatchedDir],
+    output: &Path,
+    signing_key: &SigningKey,
+) -> Result<PackStats>;
 
-/// 将匹配的目录打包成 .ppk 文件
-pub fn create_ppk(dirs: &[MatchedDir], output: &Path) -> Result<PackStats>;
+pub fn verify_ppk(ppk_path: &Path, public_key: &VerifyingKey) -> Result<()>;
 ```
 
 ### 3.4 main.rs - 入口模块
 
-**职责**: 命令行解析、日志初始化、流程控制。
+**职责**: 命令行解析、子命令分发。
 
 ```rust
-/// 命令行参数定义
-#[derive(Parser)]
-struct Cli {
-    #[arg(short, long)]
-    path: PathBuf,              // owner 目录路径（必填）
-    
-    #[arg(short, long)]
-    output: Option<PathBuf>,    // 输出文件（可选，缺省自动生成）
-    
-    #[arg(short, long)]
-    verbose: bool,              // 详细日志
+enum Commands {
+    Pack { path, output, key },   // 打包
+    Keygen { output },            // 生成密钥
+    Verify { file, key },         // 验证签名
 }
 ```
 
-**主流程**:
-1. 解析命令行参数
-2. 初始化日志
-3. 调用 `scanner::scan()` 扫描目录
-4. 检查是否有匹配结果，无匹配则报错退出
-5. 确定输出文件名（用户指定或自动生成）
-6. 调用 `packer::create_ppk()` 打包
-7. 输出成功信息
+## 4. 命令行接口
 
-## 4. 错误处理策略
+```bash
+# 生成密钥对
+potpacker keygen -o mykey
+# → mykey.key (私钥)
+# → mykey.pub (公钥)
 
-| 错误类型 | 处理方式 | 退出码 |
-|----------|----------|--------|
-| 命令行参数缺失 | 显示帮助信息 | 2 |
-| 指定路径不存在 | 报错退出 | 1 |
-| pot.yml 解析失败 | 警告日志，跳过 | - |
-| owner 不匹配 | 警告日志，跳过 | - |
-| potname 不匹配 | 警告日志，跳过 | - |
-| 无匹配目录 | 报错退出 | 1 |
-| 输出文件写入失败 | 报错退出 | 1 |
+# 打包
+potpacker -p /path/to/owner -k mykey.key [-o output.ppk]
 
-## 5. 日志级别
+# 验签
+potpacker verify -f package.ppk -k mykey.pub
+```
 
-| 级别 | 条件 | 输出内容 |
-|------|------|----------|
-| INFO | 始终 | 扫描开始、owner 名称、匹配成功、打包完成 |
-| WARN | 始终 | 跳过的目录及原因 |
-| DEBUG | `-v` | 详细的打包过程 |
-| ERROR | 始终 | 致命错误 |
+## 5. 安全设计
+
+### 5.1 签名流程
+
+1. 使用 7z (LZMA) 压缩目录内容
+2. 对压缩后的数据计算 ED25519 签名
+3. 签名存储在 PPK Header 中
+
+### 5.2 验签流程
+
+1. 读取 PPK Header，提取签名
+2. 读取 7z 数据
+3. 使用公钥验证签名
+4. 签名有效则继续，否则拒绝
+
+### 5.3 密钥安全
+
+- 私钥文件权限设置为 600（仅所有者可读写）
+- 私钥使用 PEM 格式存储
+- 建议将私钥存储在安全位置
 
 ## 6. 依赖版本
 
@@ -223,8 +214,12 @@ clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
-zip = "2"
+sevenz-rust = "0.6"
 walkdir = "2"
 log = "0.4"
 env_logger = "0.11"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+base64 = "0.22"
+tempfile = "3"
 ```
