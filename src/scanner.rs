@@ -133,3 +133,47 @@ pub fn scan(owner_path: &Path) -> Result<ScanResult> {
         matched_dirs: matched,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{self, File};
+    use std::io::Write;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_scan() {
+        let dir = tempdir().unwrap();
+        let owner_dir = dir.path().join("myowner");
+        fs::create_dir(&owner_dir).unwrap();
+
+        // 1. Valid pot (myowner/validpot)
+        let valid_dir = owner_dir.join("validpot");
+        fs::create_dir(&valid_dir).unwrap();
+        let mut file = File::create(valid_dir.join("pot.yml")).unwrap();
+        writeln!(file, "owner: myowner\npotname: validpot").unwrap();
+
+        // 2. Invalid owner (myowner/badowner)
+        let bad_owner = owner_dir.join("badowner");
+        fs::create_dir(&bad_owner).unwrap();
+        let mut file = File::create(bad_owner.join("pot.yml")).unwrap();
+        writeln!(file, "owner: other\npotname: badowner").unwrap();
+
+        // 3. Invalid potname (myowner/badpot)
+        let bad_pot = owner_dir.join("badpot");
+        fs::create_dir(&bad_pot).unwrap();
+        let mut file = File::create(bad_pot.join("pot.yml")).unwrap();
+        writeln!(file, "owner: myowner\npotname: wrong").unwrap();
+
+        // 4. No pot.yml (myowner/noconfig)
+        let no_config = owner_dir.join("noconfig");
+        fs::create_dir(&no_config).unwrap();
+
+        // Run scan
+        let result = scan(&owner_dir).unwrap();
+        
+        assert_eq!(result.owner, "myowner");
+        assert_eq!(result.matched_dirs.len(), 1);
+        assert_eq!(result.matched_dirs[0].potname, "validpot");
+    }
+}

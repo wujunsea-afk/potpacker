@@ -1,6 +1,6 @@
 //! 7z 压缩 + PPK 容器打包模块
 
-use crate::format::{PpkHeader, SIGNATURE_SIZE};
+use crate::format::PpkHeader;
 use crate::scanner::MatchedDir;
 use crate::sign;
 use anyhow::{Context, Result};
@@ -178,4 +178,48 @@ pub fn verify_ppk(ppk_path: &Path, public_key: &ed25519_dalek::VerifyingKey) -> 
 
     info!("Signature verification successful!");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sign::KeyPair;
+    use std::fs::{self, File};
+    use std::io::Write;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_create_and_verify_ppk() {
+        let dir = tempdir().unwrap();
+        
+        // Prepare source
+        let owner_dir = dir.path().join("myowner");
+        let pot_dir = owner_dir.join("mypot");
+        fs::create_dir_all(&pot_dir).unwrap();
+        
+        let mut file = File::create(pot_dir.join("sample.txt")).unwrap();
+        writeln!(file, "Hello, world!").unwrap();
+
+        let matched_dir = MatchedDir {
+            path: pot_dir.clone(),
+            owner: "myowner".to_string(),
+            potname: "mypot".to_string(),
+        };
+
+        // Prepare keys
+        let keypair = KeyPair::generate();
+        let ppk_path = dir.path().join("output.ppk");
+
+        // Create PPK
+        let stats = create_ppk(&[matched_dir], &ppk_path, &keypair.signing_key).unwrap();
+        assert_eq!(stats.file_count, 1);
+        assert!(ppk_path.exists());
+
+        // Verify PPK
+        verify_ppk(&ppk_path, &keypair.verifying_key).unwrap();
+
+        // Verify with wrong key
+        let wrong_keypair = KeyPair::generate();
+        assert!(verify_ppk(&ppk_path, &wrong_keypair.verifying_key).is_err());
+    }
 }

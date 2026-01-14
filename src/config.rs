@@ -42,3 +42,44 @@ impl PotConfig {
         Ok(config)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn test_load_config() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "
+title: \"Test Pot\"
+version: \"1.0.0\"
+owner: \"testowner\"
+potname: \"testpot\"
+env:
+  - name: TEST_VAR
+    value: \"test_val\"
+").unwrap();
+
+        let config = PotConfig::load(file.path()).unwrap();
+        assert_eq!(config.owner, "testowner");
+        assert_eq!(config.potname, "testpot");
+        assert_eq!(config.title.unwrap(), "Test Pot");
+        assert_eq!(config.env.len(), 1);
+        assert_eq!(config.env[0].name, "TEST_VAR");
+        assert_eq!(config.env[0].value, "test_val");
+    }
+
+    #[test]
+    fn test_missing_fields() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "
+owner: \"testowner\"
+# Missing potname
+").unwrap();
+
+        let result = PotConfig::load(file.path());
+        assert!(result.is_err());
+    }
+}

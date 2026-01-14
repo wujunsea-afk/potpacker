@@ -150,3 +150,32 @@ fn resolve_path(base_dir: &Path, path: &str) -> PathBuf {
         base_dir.join(p)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn test_load_config() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "
+key: \"test.key\"
+output_dir: \"./dist\"
+packages:
+  - path: \"pkg1\"
+  - path: \"pkg2\"
+    output: \"custom.ppk\"
+").unwrap();
+
+        let config = load_config(file.path()).unwrap();
+        assert_eq!(config.key, "test.key");
+        assert_eq!(config.output_dir.unwrap(), "./dist");
+        assert_eq!(config.packages.len(), 2);
+        assert_eq!(config.packages[0].path, "pkg1");
+        assert!(config.packages[0].output.is_none());
+        assert_eq!(config.packages[1].path, "pkg2");
+        assert_eq!(config.packages[1].output.as_deref(), Some("custom.ppk"));
+    }
+}
