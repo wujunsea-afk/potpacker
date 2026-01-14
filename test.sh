@@ -120,6 +120,17 @@ if [ $? -ne 0 ]; then
     exit 1
 fi
 
+# 2.6 测试文件篡改 (追加数据)
+info "E2E: Testing corrupted file (extra data)..."
+cp default_key.ppk corrupted.ppk
+echo "junk" >> corrupted.ppk
+if ../target/release/potpacker verify -f corrupted.ppk; then
+    error "Verification SHOULD fail for appended data, but passed!"
+    exit 1
+else
+    info "Verification correctly failed for corrupted file."
+fi
+
 # 清理
 cd ..
 rm -rf "$TEST_DIR"

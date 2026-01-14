@@ -179,6 +179,12 @@ pub fn verify_ppk(ppk_path: &Path, public_key: &ed25519_dalek::VerifyingKey) -> 
     file.read_exact(&mut zip_data)
         .context("Failed to read zip data")?;
 
+    // 检查文件尾部是否还有数据
+    let mut buf = [0u8; 1];
+    if file.read(&mut buf)? > 0 {
+        anyhow::bail!("Verification failed: Extra data found at the end of file");
+    }
+
     // 验证签名
     sign::verify(public_key, &zip_data, &header.signature)?;
 
