@@ -1,7 +1,7 @@
 //! PotPacker - A command-line packaging tool for pot directories
 //! 
 //! Features:
-//! - 7z compression
+//! - Zip compression
 //! - ED25519 digital signature
 //! - Custom PPK container format
 //! - Batch packing from config file

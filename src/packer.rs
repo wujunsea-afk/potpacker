@@ -6,11 +6,11 @@ use crate::sign;
 use anyhow::{Context, Result};
 use ed25519_dalek::SigningKey;
 use log::{debug, info};
-use sevenz_rust::SevenZWriter;
 use std::fs::File;
 use std::io::{Cursor, Write};
 use std::path::Path;
 use walkdir::WalkDir;
+use zip;
 
 /// 打包统计信息
 pub struct PackStats {
@@ -85,11 +85,17 @@ pub fn create_ppk(
         }
     }
 
-    // 3. 使用 sevenz-rust 压缩到内存
-    let mut seven_z_data = Vec::new();
+    // 3. 使用 zip 压缩到内存
+    let mut zip_data = Vec::new();
     {
-        let cursor = Cursor::new(&mut seven_z_data);
-        let mut writer = SevenZWriter::new(cursor).context("Failed to create 7z writer")?;
+        let cursor = Cursor::new(&mut zip_data);
+        let mut zip = zip::ZipWriter::new(cursor);
+        
+        // 压缩选项 (Deflate)
+        // 使用 SimpleFileOptions 以避免泛型推导问题
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(0o755);
 
         // 遍历 staging 目录并添加文件
         for entry in WalkDir::new(staging_dir) {
@@ -102,29 +108,29 @@ pub fn create_ppk(
 
             let relative_path = entry_path
                 .strip_prefix(staging_dir)?
-                .to_string_lossy()
-                .to_string();
+                .to_string_lossy();
 
-            if entry.file_type().is_file() {
-                let content = std::fs::read(entry_path)?;
-                let content_reader = Cursor::new(content);
-                writer
-                    .push_archive_entry(
-                        sevenz_rust::SevenZArchiveEntry::from_path(entry_path, relative_path),
-                        Some(content_reader),
-                    )
-                    .with_context(|| format!("Failed to add file to 7z: {}", entry_path.display()))?;
+            if entry.file_type().is_dir() {
+                zip.add_directory(relative_path.to_string(), options)
+                   .with_context(|| format!("Failed to add dir to zip: {}", relative_path))?;
+            } else if entry.file_type().is_file() {
+                zip.start_file(relative_path.to_string(), options)
+                   .with_context(|| format!("Failed to start file in zip: {}", relative_path))?;
+                
+                let mut f = File::open(entry_path)?;
+                std::io::copy(&mut f, &mut zip)
+                    .with_context(|| format!("Failed to write file to zip: {}", entry_path.display()))?;
             }
         }
 
-        writer.finish().context("Failed to finish 7z archive")?;
+        zip.finish().context("Failed to finish zip archive")?;
     }
 
-    let compressed_size = seven_z_data.len() as u64;
-    info!("7z compressed size: {} bytes", compressed_size);
+    let compressed_size = zip_data.len() as u64;
+    info!("Zip compressed size: {} bytes", compressed_size);
 
-    // 4. 对 7z 数据签名
-    let signature = sign::sign(signing_key, &seven_z_data);
+    // 4. 对 zip 数据签名
+    let signature = sign::sign(signing_key, &zip_data);
     info!("Data signed with ED25519");
 
     // 5. 写入 PPK 文件
@@ -135,10 +141,10 @@ pub fn create_ppk(
     let header = PpkHeader::new(compressed_size, signature);
     header.write_to(&mut output_file)?;
 
-    // 写入 7z 数据
+    // 写入 zip 数据
     output_file
-        .write_all(&seven_z_data)
-        .context("Failed to write 7z data")?;
+        .write_all(&zip_data)
+        .context("Failed to write zip data")?;
 
     info!(
         "Created: {} ({} directories, {} files, {} bytes)",
@@ -168,13 +174,13 @@ pub fn verify_ppk(ppk_path: &Path, public_key: &ed25519_dalek::VerifyingKey) -> 
     info!("PPK version: {}", header.version);
     info!("Content length: {} bytes", header.content_len);
 
-    // 读取 7z 数据
-    let mut seven_z_data = vec![0u8; header.content_len as usize];
-    file.read_exact(&mut seven_z_data)
-        .context("Failed to read 7z data")?;
+    // 读取 zip 数据
+    let mut zip_data = vec![0u8; header.content_len as usize];
+    file.read_exact(&mut zip_data)
+        .context("Failed to read zip data")?;
 
     // 验证签名
-    sign::verify(public_key, &seven_z_data, &header.signature)?;
+    sign::verify(public_key, &zip_data, &header.signature)?;
 
     info!("Signature verification successful!");
     Ok(())

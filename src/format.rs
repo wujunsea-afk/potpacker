@@ -2,7 +2,7 @@
 //!
 //! PPK 文件结构:
 //! - Header (96 bytes)
-//! - 7z 压缩数据 (N bytes)
+//! - 7z/Zip 压缩数据 (N bytes)
 
 use anyhow::{bail, Context, Result};
 use std::io::{Read, Write};
@@ -35,7 +35,7 @@ pub struct PpkHeader {
     pub sign_algo: u8,
     /// 保留
     pub reserved1: u8,
-    /// 7z 数据长度
+    /// 压缩数据长度 (7z/Zip)
     pub content_len: u64,
     /// ED25519 签名
     pub signature: [u8; SIGNATURE_SIZE],

@@ -8,7 +8,7 @@ PotPacker 是一个命令行工具，用于扫描指定的 owner 目录，并将
 
 - 扫描 owner 目录下的子目录（potname）
 - 解析 `pot.yml` 配置文件
-- 使用 7z 格式压缩
+- 使用 Zip 格式压缩
 - 使用 ED25519 算法签名
 - 生成自定义 PPK 容器格式
 
@@ -17,7 +17,7 @@ PotPacker 是一个命令行工具，用于扫描指定的 owner 目录，并将
 - **语言**: Rust 2021 Edition
 - **命令行解析**: clap 4.x（derive 宏模式）
 - **YAML 解析**: serde_yaml 0.9
-- **7z 压缩**: sevenz-rust 0.6
+- **Zip 压缩**: zip 2.x
 - **数字签名**: ed25519-dalek 2.x
 - **日志框架**: log 0.4 + env_logger 0.11
 - **错误处理**: anyhow 1.x
@@ -31,7 +31,7 @@ src/
 ├── main.rs          # 程序入口、命令行解析、流程控制
 ├── config.rs        # pot.yml 配置结构定义与解析
 ├── scanner.rs       # 目录扫描与匹配逻辑
-├── packer.rs        # 7z 压缩 + PPK 容器打包
+├── packer.rs        # Zip 压缩 + PPK 容器打包
 ├── format.rs        # PPK 文件格式定义
 └── sign.rs          # ED25519 签名/验签
 ```
@@ -46,11 +46,11 @@ src/
 0x05    1       FLAGS: 保留
 0x06    1       SIGN_ALGO: 0x01 = ED25519
 0x07    1       保留
-0x08    8       CONTENT_LEN: 7z 数据长度 (小端序)
+0x08    8       CONTENT_LEN: Zip 数据长度 (小端序)
 0x10    64      SIGNATURE: ED25519 签名
 0x50    16      保留（填充到 96 bytes）
 ─────────────────────────────────
-0x60    N       7z 压缩数据
+0x60    N       Zip 压缩数据
 ```
 
 **Header 大小**: 96 bytes (0x60)
@@ -85,10 +85,10 @@ src/
 │                       打包 (packer)                              │
 │                                                                  │
 │  1. 复制文件到临时目录（保持 owner/potname 结构）                 │
-│  2. 使用 sevenz-rust 压缩到内存                                  │
-│  3. 使用 ED25519 私钥对 7z 数据签名                              │
+│  2. 使用 zip 压缩到内存                                          │
+│  3. 使用 ED25519 私钥对 Zip 数据签名                             │
 │  4. 写入 PPK Header（含签名）                                    │
-│  5. 写入 7z 数据                                                 │
+│  5. 写入 Zip 数据                                                │
 └─────────────────────────────────────────────────────────────────┘
                                 │
                                 ▼
@@ -109,7 +109,7 @@ pub struct PpkHeader {
     pub version: u8,               // 0x01
     pub flags: u8,                 // 保留
     pub sign_algo: u8,             // 0x01 = ED25519
-    pub content_len: u64,          // 7z 数据长度
+    pub content_len: u64,          // Zip 数据长度
     pub signature: [u8; 64],       // ED25519 签名
 }
 
@@ -146,7 +146,7 @@ pub fn verify(verifying_key: &VerifyingKey, data: &[u8], signature: &[u8; 64]) -
 
 ### 3.3 packer.rs - 打包模块
 
-**职责**: 7z 压缩和 PPK 容器生成。
+**职责**: Zip 压缩和 PPK 容器生成。
 
 ```rust
 pub fn create_ppk(
@@ -189,14 +189,14 @@ potpacker verify -f package.ppk -k mykey.pub
 
 ### 5.1 签名流程
 
-1. 使用 7z (LZMA) 压缩目录内容
+1. 使用 Zip (Deflate) 压缩目录内容
 2. 对压缩后的数据计算 ED25519 签名
 3. 签名存储在 PPK Header 中
 
 ### 5.2 验签流程
 
 1. 读取 PPK Header，提取签名
-2. 读取 7z 数据
+2. 读取 Zip 数据
 3. 使用公钥验证签名
 4. 签名有效则继续，否则拒绝
 
@@ -214,7 +214,7 @@ clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
-sevenz-rust = "0.6"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 walkdir = "2"
 log = "0.4"
 env_logger = "0.11"
