@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 /// 批量打包配置
 #[derive(Debug, Deserialize)]
 pub struct BatchConfig {
-    /// 签名私钥路径
-    pub key: String,
+    /// 签名私钥路径 (可选，默认使用内置密钥)
+    #[serde(default)]
+    pub key: Option<String>,
     
     /// 输出目录（可选，缺省为当前目录）
     #[serde(default)]
@@ -58,12 +59,15 @@ pub fn run_batch(config: &BatchConfig, config_dir: &Path) -> Result<BatchResult>
     let mut success = 0;
     let mut failed = 0;
 
-    // 解析密钥路径（相对于配置文件目录）
-    let key_path = resolve_path(config_dir, &config.key);
-    info!("Key: {}", key_path.display());
-
     // 加载私钥
-    let signing_key = sign::load_private_key(&key_path)?;
+    let signing_key = if let Some(ref k) = config.key {
+        let key_path = resolve_path(config_dir, k);
+        info!("Key: {}", key_path.display());
+        sign::load_private_key(&key_path)?
+    } else {
+        info!("Key: Using built-in default key");
+        sign::load_default_private_key()?
+    };
 
     // 解析输出目录
     let output_dir = config
@@ -170,7 +174,7 @@ packages:
 ").unwrap();
 
         let config = load_config(file.path()).unwrap();
-        assert_eq!(config.key, "test.key");
+        assert_eq!(config.key.as_deref(), Some("test.key"));
         assert_eq!(config.output_dir.unwrap(), "./dist");
         assert_eq!(config.packages.len(), 2);
         assert_eq!(config.packages[0].path, "pkg1");

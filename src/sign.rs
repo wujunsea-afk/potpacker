@@ -12,6 +12,16 @@ const PRIVATE_KEY_FOOTER: &str = "-----END POTPACKER PRIVATE KEY-----";
 const PUBLIC_KEY_HEADER: &str = "-----BEGIN POTPACKER PUBLIC KEY-----";
 const PUBLIC_KEY_FOOTER: &str = "-----END POTPACKER PUBLIC KEY-----";
 
+/// 内置默认私钥
+const DEFAULT_PRIVATE_KEY_PEM: &str = r#"-----BEGIN POTPACKER PRIVATE KEY-----
+o/CXjZzOB87AnNHJHb9IJc/Wys0jGdPazdT5bkxqScE=
+-----END POTPACKER PRIVATE KEY-----"#;
+
+/// 内置默认公钥
+const DEFAULT_PUBLIC_KEY_PEM: &str = r#"-----BEGIN POTPACKER PUBLIC KEY-----
+uZZ2tEe/xaD2f0oeZrL+oRkgXaUvJkajnhMUQjzKh3I=
+-----END POTPACKER PUBLIC KEY-----"#;
+
 /// 密钥对
 pub struct KeyPair {
     pub signing_key: SigningKey,
@@ -62,6 +72,15 @@ impl KeyPair {
 pub fn load_private_key(path: &Path) -> Result<SigningKey> {
     let content = fs::read_to_string(path)
         .with_context(|| format!("Failed to read private key: {}", path.display()))?;
+    load_private_key_from_str(&content)
+}
+
+/// 加载默认内置私钥
+pub fn load_default_private_key() -> Result<SigningKey> {
+    load_private_key_from_str(DEFAULT_PRIVATE_KEY_PEM)
+}
+
+fn load_private_key_from_str(content: &str) -> Result<SigningKey> {
     
     let encoded = extract_key_data(&content, PRIVATE_KEY_HEADER, PRIVATE_KEY_FOOTER)?;
     let key_bytes = BASE64.decode(encoded.trim())
@@ -81,6 +100,15 @@ pub fn load_private_key(path: &Path) -> Result<SigningKey> {
 pub fn load_public_key(path: &Path) -> Result<VerifyingKey> {
     let content = fs::read_to_string(path)
         .with_context(|| format!("Failed to read public key: {}", path.display()))?;
+    load_public_key_from_str(&content)
+}
+
+/// 加载默认内置公钥
+pub fn load_default_public_key() -> Result<VerifyingKey> {
+    load_public_key_from_str(DEFAULT_PUBLIC_KEY_PEM)
+}
+
+fn load_public_key_from_str(content: &str) -> Result<VerifyingKey> {
     
     let encoded = extract_key_data(&content, PUBLIC_KEY_HEADER, PUBLIC_KEY_FOOTER)?;
     let key_bytes = BASE64.decode(encoded.trim())

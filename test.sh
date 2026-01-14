@@ -4,6 +4,11 @@
 
 set -e
 
+# 尝试加载 cargo 环境
+if [ -f "$HOME/.cargo/env" ]; then
+    source "$HOME/.cargo/env"
+fi
+
 # 颜色定义
 GREEN='\033[0;32m'
 RED='\033[0;31m'
@@ -95,6 +100,23 @@ fi
 ../target/release/potpacker verify -f dist/batch_output.ppk -k test_key.pub
 if [ $? -ne 0 ]; then
     error "Batch output verification failed!"
+    exit 1
+fi
+
+# 2.5 测试默认密钥
+info "E2E: Testing Default Key..."
+
+# 使用默认密钥打包
+../target/release/potpacker -p my_owner -o default_key.ppk
+if [ ! -f "default_key.ppk" ]; then
+    error "Default key packaging failed!"
+    exit 1
+fi
+
+# 使用默认密钥验签
+../target/release/potpacker verify -f default_key.ppk
+if [ $? -ne 0 ]; then
+    error "Default key verification failed!"
     exit 1
 fi
 
