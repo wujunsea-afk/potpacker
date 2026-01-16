@@ -11,7 +11,19 @@
 
 ## 安装
 
-## 编译
+### 下载二进制文件
+[**🚀 从 GitHub Releases 下载最新版本**](https://github.com/wujunsea-afk/potpacker/releases/latest)
+
+```bash
+# 示例：下载 v1.0.1 (Linux Musl)
+wget https://github.com/wujunsea-afk/potpacker/releases/download/v1.0.1/potpacker-v1.0.1-x86_64-unknown-linux-musl
+
+# 赋予执行权限并重命名
+chmod +x potpacker-v1.0.1-x86_64-unknown-linux-musl
+mv potpacker-v1.0.1-x86_64-unknown-linux-musl potpacker
+```
+
+### 源码编译
 
 ### 选项说明
 
