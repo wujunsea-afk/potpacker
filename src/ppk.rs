@@ -166,7 +166,11 @@ pub fn create_ppk(
 }
 
 /// 验证 PPK 文件签名
-pub fn verify_ppk(ppk_path: &Path) -> Result<()> {
+/// 
+/// # 参数
+/// - `ppk_path`: PPK 文件路径
+/// - `expected_public_key`: 可选的预期公钥，用于比对 PPK 中嵌入的公钥
+pub fn verify_ppk(ppk_path: &Path, expected_public_key: Option<&ed25519_dalek::VerifyingKey>) -> Result<()> {
     use std::io::Read;
     use ed25519_dalek::VerifyingKey;
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
@@ -181,12 +185,25 @@ pub fn verify_ppk(ppk_path: &Path) -> Result<()> {
     info!("Content length: {} bytes", header.content_len);
 
     // 解析 Header 中的公钥
-    let public_key = VerifyingKey::from_bytes(&header.public_key)
+    let embedded_public_key = VerifyingKey::from_bytes(&header.public_key)
         .context("Invalid public key in PPK header")?;
     
     // 打印公钥指纹 (前12位)
     let pk_fingerprint = BASE64.encode(header.public_key);
     info!("Embedded Public Key: {}...", &pk_fingerprint[..12]);
+
+    // 如果提供了预期公钥，进行比对
+    if let Some(expected) = expected_public_key {
+        if embedded_public_key.to_bytes() != expected.to_bytes() {
+            let expected_fingerprint = BASE64.encode(expected.to_bytes());
+            anyhow::bail!(
+                "Public key mismatch!\n  Expected: {}...\n  Embedded: {}...",
+                &expected_fingerprint[..12],
+                &pk_fingerprint[..12]
+            );
+        }
+        info!("Public key verification: MATCH");
+    }
 
     // 读取 zip 数据
     let mut zip_data = vec![0u8; header.content_len as usize];
@@ -200,7 +217,7 @@ pub fn verify_ppk(ppk_path: &Path) -> Result<()> {
     }
 
     // 验证签名
-    sign::verify(&public_key, &zip_data, &header.signature)?;
+    sign::verify(&embedded_public_key, &zip_data, &header.signature)?;
 
     info!("Signature verification successful!");
     Ok(())
@@ -241,10 +258,10 @@ mod tests {
         assert_eq!(stats.file_count, 1);
         assert!(ppk_path.exists());
 
-        // Verify PPK (self-contained)
-        verify_ppk(&ppk_path).unwrap();
+        // Verify PPK (self-contained, no key comparison)
+        verify_ppk(&ppk_path, None).unwrap();
 
-        // 篡改测试: 修改 header 中的公钥
-        // TODO: 此处稍微麻烦，因为我们没有直接修改文件的工具方法，暂时跳过
+        // Verify PPK (with key comparison)
+        verify_ppk(&ppk_path, Some(&keypair.verifying_key)).unwrap();
     }
 }

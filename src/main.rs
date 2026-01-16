@@ -4,12 +4,12 @@
 //! - Zip compression
 //! - ED25519 digital signature
 //! - Custom PPK container format
-//! - Batch packing from config file
+//! - Pack from config file
 
-mod batch;
 mod config;
 mod format;
-mod packer;
+mod ppk;
+mod runner;
 mod scanner;
 mod sign;
 
@@ -25,7 +25,7 @@ use std::path::PathBuf;
 #[command(version = "1.0.1")]
 #[command(about = "Pack pot directories into a signed .ppk archive", long_about = None)]
 struct Cli {
-    /// Path to the owner directory to scan (for single packing)
+    /// Path to scan for pot directories
     #[arg(short, long)]
     path: Option<PathBuf>,
 
@@ -33,16 +33,20 @@ struct Cli {
     #[arg(short, long)]
     output: Option<PathBuf>,
 
-    /// Private key file for signing (required for single pack mode)
+    /// Key file for signing (required for single pack mode)
     #[arg(short, long)]
     key: Option<PathBuf>,
 
-    /// Batch config file for multiple packages
+    /// Exclude directories by name (can be used multiple times)
+    #[arg(short, long, action = clap::ArgAction::Append)]
+    exclude: Vec<String>,
+
+    /// Pack config file (pack.yaml)
     #[arg(short, long)]
     config: Option<PathBuf>,
 
     /// Enable verbose output
-    #[arg(short, long, global = true)]
+    #[arg(short = 'V', long, global = true)]
     verbose: bool,
 
     #[command(subcommand)]
@@ -53,7 +57,7 @@ struct Cli {
 enum Commands {
     /// Generate a new ED25519 key pair
     Keygen {
-        /// Output base name (will create <name>.key and <name>.pub)
+        /// Output base name (will create <name>.key containing both keys)
         #[arg(short, long, default_value = "potpacker")]
         output: String,
     },
@@ -63,6 +67,10 @@ enum Commands {
         /// PPK file to verify
         #[arg(short, long)]
         file: PathBuf,
+
+        /// Key file for public key verification (optional)
+        #[arg(short, long)]
+        key: Option<PathBuf>,
     },
 }
 
@@ -76,8 +84,8 @@ fn main() -> Result<()> {
         Some(Commands::Keygen { output }) => {
             cmd_keygen(&output)?;
         }
-        Some(Commands::Verify { file }) => {
-            cmd_verify(&file)?;
+        Some(Commands::Verify { file, key }) => {
+            cmd_verify(&file, key.as_ref())?;
         }
         None => {
             // 检查是否为批量模式
@@ -86,14 +94,14 @@ fn main() -> Result<()> {
                 if cli.path.is_some() {
                     bail!("Cannot use -c (config) and -p (path) together");
                 }
-                cmd_batch(&config_path)?;
+                cmd_pack_config(&config_path)?;
             } else {
                 // 单包模式
                 let path = cli.path.ok_or_else(|| {
                     anyhow::anyhow!("Missing required argument: --path (-p) or --config (-c)\n\nUsage:\n  potpacker -p <PATH> -k <KEY> [-o <OUTPUT>]\n  potpacker -c <CONFIG>")
                 })?;
                 
-                cmd_pack(&path, cli.output, cli.key.as_ref())?;
+                cmd_pack(&path, cli.output, cli.key.as_ref(), &cli.exclude)?;
             }
         }
     }
@@ -101,8 +109,8 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// 批量打包命令
-fn cmd_batch(config_path: &PathBuf) -> Result<()> {
+/// 配置文件打包命令
+fn cmd_pack_config(config_path: &PathBuf) -> Result<()> {
     info!("Loading config: {}", config_path.display());
 
     // 获取配置文件所在目录（用于解析相对路径）
@@ -112,55 +120,40 @@ fn cmd_batch(config_path: &PathBuf) -> Result<()> {
         .unwrap_or_else(|| PathBuf::from("."));
 
     // 加载配置
-    let config = batch::load_config(config_path)?;
+    let config = runner::load_config(config_path)?;
 
-    println!("Batch packing {} packages...", config.packages.len());
+    let scan_count = if config.include.is_empty() { 1 } else { config.include.len() };
+    println!("Packing ({} scan paths)...", scan_count);
     println!();
 
-    // 执行批量打包
-    let result = batch::run_batch(&config, &config_dir)?;
+    // 执行打包
+    let result = runner::run_pack(&config, &config_dir)?;
 
     // 输出汇总
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
-    if result.failed == 0 {
-        println!("✓ Successfully created {} packages", result.success);
-    } else {
-        println!(
-            "⚠ Completed: {} success, {} failed",
-            result.success, result.failed
-        );
-    }
-
-    if result.failed > 0 {
-        bail!("{} packages failed to build", result.failed);
-    }
+    println!("✓ Successfully created {} packages", result.success);
 
     Ok(())
 }
 
 /// 打包命令
-fn cmd_pack(path: &PathBuf, output: Option<PathBuf>, key_path: Option<&PathBuf>) -> Result<()> {
-    info!("Scanning: {}", path.display());
-
+fn cmd_pack(path: &PathBuf, output: Option<PathBuf>, key_path: Option<&PathBuf>, exclude: &[String]) -> Result<()> {
     // 加载私钥
     let signing_key = if let Some(p) = key_path {
         let k = sign::load_private_key(p)?;
-        info!("Loaded private key: {}", p.display());
+        info!("Loaded key file: {}", p.display());
         k
     } else {
-        bail!("Missing private key. Use -k/--key to specify the private key file.");
+        bail!("Missing key file. Use -k/--key to specify the key file.");
+    };
+
+    // 构建扫描选项
+    let scan_options = scanner::ScanOptions {
+        exclude: exclude.to_vec(),
     };
 
     // 扫描目录
-    let scan_result = scanner::scan(path)?;
-
-    // 检查是否有匹配结果
-    if scan_result.matched_dirs.is_empty() {
-        error!("No matching directories found in: {}", path.display());
-        bail!("No matching directories found. Please check your pot.yml files.");
-    }
-
-    info!("Found {} matching directories", scan_result.matched_dirs.len());
+    let scan_result = scanner::scan(path, &scan_options)?;
 
     // 确定输出文件路径
     let output_path = match output {
@@ -169,7 +162,7 @@ fn cmd_pack(path: &PathBuf, output: Option<PathBuf>, key_path: Option<&PathBuf>)
     };
 
     // 打包
-    let stats = packer::create_ppk(&scan_result.matched_dirs, &output_path, &signing_key)?;
+    let stats = ppk::create_ppk(&scan_result.matched_dirs, &output_path, &signing_key)?;
 
     println!(
         "✓ Successfully created: {} ({} directories, {} files, {} bytes compressed)",
@@ -186,27 +179,32 @@ fn cmd_pack(path: &PathBuf, output: Option<PathBuf>, key_path: Option<&PathBuf>)
 fn cmd_keygen(output_base: &str) -> Result<()> {
     let keypair = sign::KeyPair::generate();
 
-    let priv_path = PathBuf::from(format!("{}.key", output_base));
-    let pub_path = PathBuf::from(format!("{}.pub", output_base));
+    let key_path = PathBuf::from(format!("{}.key", output_base));
 
-    keypair.save_private_key(&priv_path)?;
-    keypair.save_public_key(&pub_path)?;
+    keypair.save(&key_path)?;
 
     println!("✓ Key pair generated:");
-    println!("  Private key: {}", priv_path.display());
-    println!("  Public key:  {}", pub_path.display());
+    println!("  Key file: {}", key_path.display());
     println!();
-    println!("⚠ Keep your private key secure and never share it!");
+    println!("⚠ Keep your key file secure and never share it!");
 
     Ok(())
 }
 
 /// 验签命令
-fn cmd_verify(file: &PathBuf) -> Result<()> {
+fn cmd_verify(file: &PathBuf, key_path: Option<&PathBuf>) -> Result<()> {
     info!("Verifying: {}", file.display());
 
-    // 验证签名 (使用内置的公钥)
-    packer::verify_ppk(file)?;
+    // 加载用于比对的公钥（如果指定）
+    let expected_public_key = if let Some(p) = key_path {
+        info!("Using key file for public key verification: {}", p.display());
+        Some(sign::load_public_key(p)?)
+    } else {
+        None
+    };
+
+    // 验证签名（带可选的公钥比对）
+    ppk::verify_ppk(file, expected_public_key.as_ref())?;
 
     println!("✓ Signature verification successful: {}", file.display());
 

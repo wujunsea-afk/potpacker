@@ -1,225 +1,214 @@
-# PotPacker 设计与实现文档
+# PotPacker 设计与架构
 
 ## 1. 概述
 
-PotPacker 是一个命令行工具，用于扫描指定的 owner 目录，并将符合条件的 pot 组件打包成带数字签名的 `.ppk` 归档文件。
+PotPacker 是一个命令行工具，用于扫描指定路径，自动定位 pot 组件并打包成带数字签名的 `.ppk` 归档文件。
 
 ### 1.1 核心功能
 
-- 扫描 owner 目录下的子目录（potname）
-- 解析 `pot.yml` 配置文件
+- 递归扫描任意路径，自动定位 `pot.yml`
+- 严格验证 owner/potname 与目录结构一致性
 - 使用 Zip 格式压缩
 - 使用 ED25519 算法签名
 - 生成自定义 PPK 容器格式
 
 ### 1.2 技术栈
 
-- **语言**: Rust 2021 Edition
-- **命令行解析**: clap 4.x（derive 宏模式）
-- **YAML 解析**: serde_yaml 0.9
-- **Zip 压缩**: zip 2.x
-- **数字签名**: ed25519-dalek 2.x
-- **日志框架**: log 0.4 + env_logger 0.11
-- **错误处理**: anyhow 1.x
+| 组件 | 技术 |
+|------|------|
+| 语言 | Rust 2021 Edition |
+| 命令行解析 | clap 4.x (derive) |
+| YAML 解析 | serde_yaml 0.9 |
+| Zip 压缩 | zip 2.x |
+| 数字签名 | ed25519-dalek 2.x |
+| 日志 | log 0.4 + env_logger 0.11 |
+| 错误处理 | anyhow 1.x |
 
-## 2. 架构设计
-
-### 2.1 模块划分
+## 2. 模块架构
 
 ```
 src/
 ├── main.rs          # 程序入口、命令行解析、流程控制
 ├── config.rs        # pot.yml 配置结构定义与解析
-├── scanner.rs       # 目录扫描与匹配逻辑
-├── packer.rs        # Zip 压缩 + PPK 容器打包
+├── scanner.rs       # 目录递归扫描与匹配逻辑
+├── ppk.rs           # PPK 容器打包与验签
 ├── format.rs        # PPK 文件格式定义
-└── sign.rs          # ED25519 签名/验签
+├── runner.rs        # 配置文件加载与打包流程控制
+└── sign.rs          # ED25519 密钥与签名操作
 ```
 
-### 2.2 PPK 文件格式
+### 2.1 模块职责
 
-```
-偏移量  长度    字段
-─────────────────────────────────
-0x00    4       MAGIC: "PPK\x00"
-0x04    1       VERSION: 0x01
-0x05    1       FLAGS: 保留
-0x06    1       SIGN_ALGO: 0x01 = ED25519
-0x07    1       保留
-0x08    8       CONTENT_LEN: Zip 数据长度 (小端序)
-0x10    64      SIGNATURE: ED25519 签名
-0x50    16      保留（填充到 96 bytes）
-─────────────────────────────────
-0x60    N       Zip 压缩数据
-```
+| 模块 | 职责 |
+|------|------|
+| `main.rs` | CLI 解析、子命令分发、单包打包入口 |
+| `config.rs` | 解析 pot.yml 配置文件 |
+| `scanner.rs` | 递归扫描 pot.yml、验证目录结构、支持 exclude |
+| `ppk.rs` | Zip 压缩 + PPK 容器生成 + 签名验证 |
+| `format.rs` | PPK Header 结构定义与序列化 |
+| `runner.rs` | 加载 pack.yaml 配置、多路径打包调度 |
+| `sign.rs` | 密钥生成、保存、加载、签名、验签 |
 
-**Header 大小**: 96 bytes (0x60)
+## 3. 数据流
 
-### 2.3 数据流
+### 3.1 打包流程
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                         命令行参数                               │
-│              potpacker -p <owner_path> -k <key> [-o <output>]        │
+│  命令行: potpacker -p <path> -k <key> [-o <output>] [-e <dir>]  │
 └─────────────────────────────────────────────────────────────────┘
                                 │
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                       加载私钥 (sign)                            │
+│  1. 加载密钥 (sign.rs)                                          │
+│     - 从合并的 .key 文件读取公私钥                               │
 └─────────────────────────────────────────────────────────────────┘
                                 │
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                       目录扫描 (scanner)                         │
-│                                                                  │
-│  1. 从指定路径获取 owner 名称                                     │
-│  2. 遍历子目录（potname，跳过隐藏目录）                           │
-│  3. 检查 pot.yml 是否存在                                        │
-│  4. 解析 pot.yml                                                 │
-│  5. 验证 owner == 指定路径目录名                                 │
-│  6. 验证 potname == 子目录名                                     │
+│  2. 目录扫描 (scanner.rs)                                       │
+│     - 递归扫描指定路径下所有 pot.yml                             │
+│     - 跳过隐藏目录和 exclude 指定的目录                          │
+│     - 验证 owner/potname 与目录名一致性                          │
+│     - 检测多 owner 冲突                                          │
 └─────────────────────────────────────────────────────────────────┘
                                 │
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                       打包 (packer)                              │
-│                                                                  │
-│  1. 复制文件到临时目录（保持 owner/potname 结构）                 │
-│  2. 使用 zip 压缩到内存                                          │
-│  3. 使用 ED25519 私钥对 Zip 数据签名                             │
-│  4. 写入 PPK Header（含签名）                                    │
-│  5. 写入 Zip 数据                                                │
+│  3. 打包 (ppk.rs)                                               │
+│     - 将匹配目录压缩到内存 (Zip Deflate)                         │
+│     - 使用私钥对 Zip 数据签名                                    │
+│     - 写入 PPK Header (含公钥 + 签名)                            │
+│     - 写入 Zip 数据                                              │
 └─────────────────────────────────────────────────────────────────┘
                                 │
                                 ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                         输出 .ppk 文件                           │
+│  4. 输出: <owner>.ppk                                           │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-## 3. 模块详解
+### 3.2 验签流程
 
-### 3.1 format.rs - 格式模块
-
-**职责**: 定义 PPK 文件的 Header 结构和序列化/反序列化。
-
-```rust
-pub struct PpkHeader {
-    pub magic: [u8; 4],           // "PPK\x00"
-    pub version: u8,               // 0x01
-    pub flags: u8,                 // 保留
-    pub sign_algo: u8,             // 0x01 = ED25519
-    pub content_len: u64,          // Zip 数据长度
-    pub signature: [u8; 64],       // ED25519 签名
-}
-
-impl PpkHeader {
-    pub fn new(content_len: u64, signature: [u8; 64]) -> Self;
-    pub fn to_bytes(&self) -> [u8; 96];
-    pub fn from_bytes(buf: &[u8; 96]) -> Result<Self>;
-    pub fn read_from<R: Read>(reader: &mut R) -> Result<Self>;
-    pub fn write_to<W: Write>(&self, writer: &mut W) -> Result<()>;
-}
 ```
-
-### 3.2 sign.rs - 签名模块
-
-**职责**: ED25519 密钥生成、保存、加载、签名、验签。
-
-```rust
-pub struct KeyPair {
-    pub signing_key: SigningKey,
-    pub verifying_key: VerifyingKey,
-}
-
-impl KeyPair {
-    pub fn generate() -> Self;
-    pub fn save_private_key(&self, path: &Path) -> Result<()>;
-    pub fn save_public_key(&self, path: &Path) -> Result<()>;
-}
-
-pub fn load_private_key(path: &Path) -> Result<SigningKey>;
-pub fn load_public_key(path: &Path) -> Result<VerifyingKey>;
-pub fn sign(signing_key: &SigningKey, data: &[u8]) -> [u8; 64];
-pub fn verify(verifying_key: &VerifyingKey, data: &[u8], signature: &[u8; 64]) -> Result<()>;
-```
-
-### 3.3 packer.rs - 打包模块
-
-**职责**: Zip 压缩和 PPK 容器生成。
-
-```rust
-pub fn create_ppk(
-    dirs: &[MatchedDir],
-    output: &Path,
-    signing_key: &SigningKey,
-) -> Result<PackStats>;
-
-pub fn verify_ppk(ppk_path: &Path, public_key: &VerifyingKey) -> Result<()>;
-```
-
-### 3.4 main.rs - 入口模块
-
-**职责**: 命令行解析、子命令分发。
-
-```rust
-enum Commands {
-    Pack { path, output, key },   // 打包
-    Keygen { output },            // 生成密钥
-    Verify { file, key },         // 验证签名
-}
+┌─────────────────────────────────────────────────────────────────┐
+│  命令行: potpacker verify -f <ppk> [-k <key>]                   │
+└─────────────────────────────────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  1. 读取 PPK Header                                             │
+│     - 验证 MAGIC                                                │
+│     - 提取内嵌公钥和签名                                         │
+└─────────────────────────────────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  2. 公钥比对 (可选)                                             │
+│     - 如指定 -k，比对内嵌公钥与文件中公钥                        │
+│     - 不匹配则报错退出                                           │
+└─────────────────────────────────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  3. 读取 Zip 数据                                               │
+│     - 检查是否有额外数据（完整性）                               │
+└─────────────────────────────────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  4. 验证签名                                                    │
+│     - 使用内嵌公钥验证 Zip 数据签名                              │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
 ## 4. 命令行接口
 
 ```bash
-# 生成密钥对
+# 生成密钥
 potpacker keygen -o mykey
-# → mykey.key (私钥)
-# → mykey.pub (公钥)
+# → mykey.key (包含公钥和私钥)
 
-# 打包
-potpacker -p /path/to/owner -k mykey.key [-o output.ppk]
+# 单包打包
+potpacker -p /path/to/scan -k mykey.key [-o output.ppk] [-e node_modules]
+
+# 配置文件打包
+potpacker -c pack.yaml
 
 # 验签
-potpacker verify -f package.ppk -k mykey.pub
+potpacker verify -f package.ppk [-k mykey.key]
 ```
 
-## 5. 安全设计
+## 5. 扫描规则
 
-### 5.1 签名流程
+### 5.1 目录结构校验
 
-1. 使用 Zip (Deflate) 压缩目录内容
-2. 对压缩后的数据计算 ED25519 签名
-3. 签名存储在 PPK Header 中
+扫描器会严格验证每个 `pot.yml` 的目录结构：
 
-### 5.2 验签流程
-
-1. 读取 PPK Header，提取签名
-2. 读取 Zip 数据
-3. 使用公钥验证签名
-4. 签名有效则继续，否则拒绝
-
-### 5.3 密钥安全
-
-- 私钥文件权限设置为 600（仅所有者可读写）
-- 私钥使用 PEM 格式存储
-- 建议将私钥存储在安全位置
-
-## 6. 依赖版本
-
-```toml
-[dependencies]
-clap = { version = "4", features = ["derive"] }
-anyhow = "1"
-serde = { version = "1", features = ["derive"] }
-serde_yaml = "0.9"
-zip = { version = "2", default-features = false, features = ["deflate"] }
-walkdir = "2"
-log = "0.4"
-env_logger = "0.11"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
-rand = "0.8"
-base64 = "0.22"
-tempfile = "3"
 ```
+/path/to/scan/
+└── <owner>/           ← 必须与 pot.yml 中的 owner 字段一致
+    └── <potname>/     ← 必须与 pot.yml 中的 potname 字段一致
+        └── pot.yml
+```
+
+**校验流程**：
+1. 发现 `pot.yml` 文件
+2. 获取其父目录名作为 `目录potname`
+3. 获取其祖父目录名作为 `目录owner`
+4. 解析 `pot.yml` 中的 `owner` 和 `potname` 字段
+5. 比较：`pot.yml.owner == 目录owner` 且 `pot.yml.potname == 目录potname`
+6. **不匹配则立即报错退出**
+
+### 5.2 多 Owner 检测
+
+单次打包操作（无论是单包模式还是配置文件模式）**只允许存在一个 owner**。
+
+**处理逻辑**：
+1. 收集所有待扫描路径（单包模式为 path，配置文件模式为所有 include 路径）
+2. 扫描所有路径，收集有效 `pot.yml` 的 owner 名称
+3. 检查 owner 集合大小，如果 > 1，**立即报错退出**
+
+```
+Error: Multiple owners found: ["owner1", "owner2"]. Only one owner is allowed per package.
+```
+
+**配置文件模式说明**：
+如果在 `pack.yaml` 中指定了多个 `include` 路径：
+- 这些路径会被依次扫描
+- 所有扫描到的组件将被合并
+- 所有组件必须属于同一个 owner
+- 最终生成一个 PPK 文件
+  - 文件名默认为 `<owner>.ppk`
+  - 若指定了 `output_name`，则使用该名称（智能追加 `.ppk` 后缀）
+
+**设计原因**：一个 PPK 包对应一个 owner 的所有组件，确保打包的原子性和一致性。
+
+### 5.3 跳过规则
+
+以下目录会被跳过：
+- **隐藏目录**: 以 `.` 开头的目录（如 `.git`, `.vscode`）
+- **排除目录**: 通过 `-e` 参数指定的目录名（如 `node_modules`）
+
+### 5.4 错误处理
+
+| 错误场景 | 处理方式 |
+|----------|----------|
+| `pot.yml` 解析失败 | 报错退出 |
+| `owner` 与目录名不一致 | 报错退出 |
+| `potname` 与目录名不一致 | 报错退出 |
+| 存在多个不同的 owner | 报错退出 |
+| 未找到任何 `pot.yml` | 报错退出 |
+
+## 6. 安全设计
+
+- **签名范围**: 对 Zip 压缩后的数据签名
+- **公钥嵌入**: 公钥存储在 PPK Header 中，支持自包含验证
+- **密钥保护**: 私钥文件权限设置为 600
+- **公钥比对**: 验签时可选比对已知公钥，用于身份确认
+- **完整性检查**: 验签时检测文件末尾是否有额外数据
+
+## 7. 相关文档
+
+- [PPK 格式规范](PPK_FORMAT.md) - PPK 文件格式详细规范
+- [README](../README.md) - 用户使用指南

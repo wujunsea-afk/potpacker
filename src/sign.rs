@@ -33,12 +33,18 @@ impl KeyPair {
         }
     }
 
-    /// 保存私钥到文件
-    pub fn save_private_key(&self, path: &Path) -> Result<()> {
-        let key_bytes = self.signing_key.to_bytes();
-        let encoded = BASE64.encode(key_bytes);
-        let content = format!("{}\n{}\n{}\n", PRIVATE_KEY_HEADER, encoded, PRIVATE_KEY_FOOTER);
-        fs::write(path, content).with_context(|| format!("Failed to write private key: {}", path.display()))?;
+    /// 保存密钥对到单一文件（包含公钥和私钥）
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let priv_encoded = BASE64.encode(self.signing_key.to_bytes());
+        let pub_encoded = BASE64.encode(self.verifying_key.to_bytes());
+        
+        let content = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            PRIVATE_KEY_HEADER, priv_encoded, PRIVATE_KEY_FOOTER,
+            PUBLIC_KEY_HEADER, pub_encoded, PUBLIC_KEY_FOOTER
+        );
+        
+        fs::write(path, content).with_context(|| format!("Failed to write key file: {}", path.display()))?;
         
         // 设置文件权限为 600 (仅所有者可读写)
         #[cfg(unix)]
@@ -49,15 +55,6 @@ impl KeyPair {
             fs::set_permissions(path, perms)?;
         }
         
-        Ok(())
-    }
-
-    /// 保存公钥到文件
-    pub fn save_public_key(&self, path: &Path) -> Result<()> {
-        let key_bytes = self.verifying_key.to_bytes();
-        let encoded = BASE64.encode(key_bytes);
-        let content = format!("{}\n{}\n{}\n", PUBLIC_KEY_HEADER, encoded, PUBLIC_KEY_FOOTER);
-        fs::write(path, content).with_context(|| format!("Failed to write public key: {}", path.display()))?;
         Ok(())
     }
 }
@@ -158,14 +155,14 @@ mod tests {
         let dir = tempdir().unwrap();
         let keypair = KeyPair::generate();
         
-        let priv_path = dir.path().join("test.key");
-        let pub_path = dir.path().join("test.pub");
+        let key_path = dir.path().join("test.key");
         
-        keypair.save_private_key(&priv_path).unwrap();
-        keypair.save_public_key(&pub_path).unwrap();
+        // 保存合并的密钥文件
+        keypair.save(&key_path).unwrap();
         
-        let loaded_priv = load_private_key(&priv_path).unwrap();
-        let loaded_pub = load_public_key(&pub_path).unwrap();
+        // 从合并文件加载私钥和公钥
+        let loaded_priv = load_private_key(&key_path).unwrap();
+        let loaded_pub = load_public_key(&key_path).unwrap();
         
         assert_eq!(loaded_priv.to_bytes(), keypair.signing_key.to_bytes());
         assert_eq!(loaded_pub.to_bytes(), keypair.verifying_key.to_bytes());
