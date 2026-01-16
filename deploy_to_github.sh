@@ -102,7 +102,7 @@ if [ "$MODE" == "2" ]; then
     if git rev-parse "$VERSION" >/dev/null 2>&1; then
         echo -e "${YELLOW}标签 $VERSION 已存在，正在更新...${NC}"
         git tag -d "$VERSION"
-        git push $REMOTE_NAME :refs/tags/$VERSION || true
+        git push $REMOTE_NAME --delete "$VERSION" || echo "远程标签可能不存在或删除失败，尝试继续..."
     fi
 
     git tag "$VERSION"
