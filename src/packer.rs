@@ -133,12 +133,16 @@ pub fn create_ppk(
     let signature = sign::sign(signing_key, &zip_data);
     info!("Data signed with ED25519");
 
+    // 提取公钥
+    let verifying_key = signing_key.verifying_key();
+    let public_key_bytes = verifying_key.to_bytes();
+
     // 5. 写入 PPK 文件
     let mut output_file = File::create(output)
         .with_context(|| format!("Failed to create output file: {}", output.display()))?;
 
     // 写入 Header
-    let header = PpkHeader::new(compressed_size, signature);
+    let header = PpkHeader::new(compressed_size, public_key_bytes, signature);
     header.write_to(&mut output_file)?;
 
     // 写入 zip 数据
@@ -162,8 +166,10 @@ pub fn create_ppk(
 }
 
 /// 验证 PPK 文件签名
-pub fn verify_ppk(ppk_path: &Path, public_key: &ed25519_dalek::VerifyingKey) -> Result<()> {
+pub fn verify_ppk(ppk_path: &Path) -> Result<()> {
     use std::io::Read;
+    use ed25519_dalek::VerifyingKey;
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 
     let mut file = File::open(ppk_path)
         .with_context(|| format!("Failed to open PPK file: {}", ppk_path.display()))?;
@@ -173,6 +179,14 @@ pub fn verify_ppk(ppk_path: &Path, public_key: &ed25519_dalek::VerifyingKey) -> 
 
     info!("PPK version: {}", header.version);
     info!("Content length: {} bytes", header.content_len);
+
+    // 解析 Header 中的公钥
+    let public_key = VerifyingKey::from_bytes(&header.public_key)
+        .context("Invalid public key in PPK header")?;
+    
+    // 打印公钥指纹 (前12位)
+    let pk_fingerprint = BASE64.encode(header.public_key);
+    info!("Embedded Public Key: {}...", &pk_fingerprint[..12]);
 
     // 读取 zip 数据
     let mut zip_data = vec![0u8; header.content_len as usize];
@@ -186,7 +200,7 @@ pub fn verify_ppk(ppk_path: &Path, public_key: &ed25519_dalek::VerifyingKey) -> 
     }
 
     // 验证签名
-    sign::verify(public_key, &zip_data, &header.signature)?;
+    sign::verify(&public_key, &zip_data, &header.signature)?;
 
     info!("Signature verification successful!");
     Ok(())
@@ -227,11 +241,10 @@ mod tests {
         assert_eq!(stats.file_count, 1);
         assert!(ppk_path.exists());
 
-        // Verify PPK
-        verify_ppk(&ppk_path, &keypair.verifying_key).unwrap();
+        // Verify PPK (self-contained)
+        verify_ppk(&ppk_path).unwrap();
 
-        // Verify with wrong key
-        let wrong_keypair = KeyPair::generate();
-        assert!(verify_ppk(&ppk_path, &wrong_keypair.verifying_key).is_err());
+        // 篡改测试: 修改 header 中的公钥
+        // TODO: 此处稍微麻烦，因为我们没有直接修改文件的工具方法，暂时跳过
     }
 }

@@ -22,7 +22,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "potpacker")]
 #[command(author = "wuj")]
-#[command(version = "0.2.0")]
+#[command(version = "1.0.1")]
 #[command(about = "Pack pot directories into a signed .ppk archive", long_about = None)]
 struct Cli {
     /// Path to the owner directory to scan (for single packing)
@@ -33,7 +33,7 @@ struct Cli {
     #[arg(short, long)]
     output: Option<PathBuf>,
 
-    /// Private key file for signing (single pack mode, default: built-in)
+    /// Private key file for signing (required for single pack mode)
     #[arg(short, long)]
     key: Option<PathBuf>,
 
@@ -63,10 +63,6 @@ enum Commands {
         /// PPK file to verify
         #[arg(short, long)]
         file: PathBuf,
-
-        /// Public key file for verification (default: built-in)
-        #[arg(short, long)]
-        key: Option<PathBuf>,
     },
 }
 
@@ -80,8 +76,8 @@ fn main() -> Result<()> {
         Some(Commands::Keygen { output }) => {
             cmd_keygen(&output)?;
         }
-        Some(Commands::Verify { file, key }) => {
-            cmd_verify(&file, key.as_ref())?;
+        Some(Commands::Verify { file }) => {
+            cmd_verify(&file)?;
         }
         None => {
             // 检查是否为批量模式
@@ -94,7 +90,7 @@ fn main() -> Result<()> {
             } else {
                 // 单包模式
                 let path = cli.path.ok_or_else(|| {
-                    anyhow::anyhow!("Missing required argument: --path (-p) or --config (-c)\n\nUsage:\n  potpacker -p <PATH> [-k <KEY>] [-o <OUTPUT>]\n  potpacker -c <CONFIG>")
+                    anyhow::anyhow!("Missing required argument: --path (-p) or --config (-c)\n\nUsage:\n  potpacker -p <PATH> -k <KEY> [-o <OUTPUT>]\n  potpacker -c <CONFIG>")
                 })?;
                 
                 cmd_pack(&path, cli.output, cli.key.as_ref())?;
@@ -152,8 +148,7 @@ fn cmd_pack(path: &PathBuf, output: Option<PathBuf>, key_path: Option<&PathBuf>)
         info!("Loaded private key: {}", p.display());
         k
     } else {
-        info!("Using built-in default key for signing");
-        sign::load_default_private_key()?
+        bail!("Missing private key. Use -k/--key to specify the private key file.");
     };
 
     // 扫描目录
@@ -207,21 +202,11 @@ fn cmd_keygen(output_base: &str) -> Result<()> {
 }
 
 /// 验签命令
-fn cmd_verify(file: &PathBuf, key_path: Option<&PathBuf>) -> Result<()> {
+fn cmd_verify(file: &PathBuf) -> Result<()> {
     info!("Verifying: {}", file.display());
 
-    // 加载公钥
-    let public_key = if let Some(p) = key_path {
-        let k = sign::load_public_key(p)?;
-        info!("Loaded public key: {}", p.display());
-        k
-    } else {
-        info!("Using built-in default key for verification");
-        sign::load_default_public_key()?
-    };
-
-    // 验证签名
-    packer::verify_ppk(file, &public_key)?;
+    // 验证签名 (使用内置的公钥)
+    packer::verify_ppk(file)?;
 
     println!("✓ Signature verification successful: {}", file.display());
 

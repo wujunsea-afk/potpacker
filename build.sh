@@ -29,6 +29,18 @@ case "$MODE" in
         cargo build --release
         BINARY="target/release/potpacker"
         ;;
+    static)
+        echo "[INFO] 检查 MUSL target..."
+        if command -v rustup >/dev/null 2>&1; then
+            rustup target add x86_64-unknown-linux-musl
+        else
+            echo "[WARN] rustup 未找到，假设 musl target 已安装"
+        fi
+        
+        echo "[INFO] 编译 Static (MUSL) 版本..."
+        cargo build --release --target x86_64-unknown-linux-musl
+        BINARY="target/x86_64-unknown-linux-musl/release/potpacker"
+        ;;
     clean)
         echo "[INFO] 清理编译产物..."
         cargo clean
@@ -36,10 +48,11 @@ case "$MODE" in
         exit 0
         ;;
     *)
-        echo "用法: $0 [debug|release|clean]"
+        echo "用法: $0 [debug|release|static|clean]"
         echo ""
         echo "  debug   - 编译 Debug 版本（带调试信息）"
         echo "  release - 编译 Release 版本（优化，默认）"
+        echo "  static  - 编译 Static MUSL 版本（适用于所有 Linux）"
         echo "  clean   - 清理编译产物"
         exit 1
         ;;

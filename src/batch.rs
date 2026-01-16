@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// 批量打包配置
 #[derive(Debug, Deserialize)]
 pub struct BatchConfig {
-    /// 签名私钥路径 (可选，默认使用内置密钥)
+    /// 签名私钥路径 (必填)
     #[serde(default)]
     pub key: Option<String>,
     
@@ -65,8 +65,7 @@ pub fn run_batch(config: &BatchConfig, config_dir: &Path) -> Result<BatchResult>
         info!("Key: {}", key_path.display());
         sign::load_private_key(&key_path)?
     } else {
-        info!("Key: Using built-in default key");
-        sign::load_default_private_key()?
+        anyhow::bail!("Missing 'key' in batch config. Please specify the private key path.");
     };
 
     // 解析输出目录

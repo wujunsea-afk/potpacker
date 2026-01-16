@@ -1,6 +1,6 @@
 [package]
 name = "potpacker"
-version = "0.2.0"
+version = "1.0.1"
 edition = "2021"
 authors = ["wuj"]
 description = "A command-line packaging tool for pot directories with 7z compression and ED25519 signing"

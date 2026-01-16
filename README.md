@@ -11,84 +11,87 @@
 
 ## 安装
 
+## 编译
+
+### 选项说明
+
 ```bash
-# 编译 Release 版本
+# 1. 编译 Release 版本 (默认)
+# 依赖系统 glibc，适合本机运行，体积较小
 ./build.sh
 
-# 二进制文件位置
-./target/release/potpacker
+# 2. 编译 Static 版本 (推荐用于分发)
+# 使用 MUSL 静态链接，不依赖系统库，可跨 Linux 发行版运行
+./build.sh static
 ```
+
+### 产物位置
+- Release: `./target/release/potpacker`
+- Static:  `./target/x86_64-unknown-linux-musl/release/potpacker`
 
 ## 使用方法
-
-### 1. 打包目录
-
+ 
+### 1. 生成密钥 (首次使用)
+ 
+打包前必须先拥有签名密钥。
+ 
 ```bash
-# 使用内置默认密钥打包
-potpacker -p /path/to/owner
-# → 输出: owner.ppk
-
-# 指定输出文件名
-potpacker -p /path/to/owner -o custom.ppk
-
-# 启用详细日志
-potpacker -p /path/to/owner -v
+# 生成名为 release 的密钥对
+potpacker keygen -o release
+# → 生成 release.key (私钥, 用于打包)
+# → 生成 release.pub (公钥, 仅供存档)
 ```
-
-### 2. 批量打包
-
+ 
+⚠️ **请妥善保管私钥 (*.key)，切勿泄露！**
+ 
+### 2. 打包目录 (单包模式)
+ 
+指定 owner 目录和私钥进行打包。
+ 
+```bash
+# 基本打包
+potpacker -p /path/to/owner -k release.key
+# → 输出: owner.ppk
+ 
+# 指定输出文件名
+potpacker -p /path/to/owner -o custom.ppk -k release.key
+ 
+# 启用详细日志
+potpacker -p /path/to/owner -k release.key -v
+```
+ 
+### 3. 批量打包
+ 
 使用配置文件批量打包多个目录：
-
+ 
 ```bash
 potpacker -c batch.yaml
 ```
-
+ 
 **配置文件格式 (batch.yaml)**:
-
+ 
 ```yaml
-# 签名私钥路径 (可选，省略则使用内置默认密钥)
-# key: "release.key"
-
+# 签名私钥路径 (必填)
+key: "release.key"
+ 
 # 输出目录（可选）
 output_dir: "./dist"
-
+ 
 # 打包任务列表
 packages:
-  - path: "/path/to/owner1"
-  - path: "/path/to/owner2"
-    output: "custom-name.ppk"
+  - path: "../components/potstack"      # 默认输出为 potstack.ppk
+  
+  - path: "../components/monitor"       # 指定输出文件名
+    output: "monitor-v1.0.ppk"
 ```
-
-### 3. 验证签名
-
+ 
+### 4. 验证签名
+ 
+验证 PPK 文件的完整性和签名有效性（无需提供公钥，自包含验证）。
+ 
 ```bash
-# 使用内置默认公钥验证签名
+# 验证签名
 potpacker verify -f package.ppk
-```
-
-### 4. 高级用法：使用自定义密钥
-
-#### 4.1 生成密钥对
-
-首次使用前需要生成 ED25519 密钥对：
-
-```bash
-potpacker keygen -o mykey
-# → 生成 mykey.key (私钥) 和 mykey.pub (公钥)
-```
-
-⚠️ **请妥善保管私钥，不要泄露！**
-
-#### 4.2 使用自定义密钥打包
-
-```bash
-potpacker -p /path/to/owner -k mykey.key
-```
-
-#### 4.3 使用自定义公钥验签
-
-```bash
-potpacker verify -f package.ppk -k mykey.pub
 ```
 
 ## 命令行参数
@@ -98,7 +101,7 @@ potpacker verify -f package.ppk -k mykey.pub
 | 参数 | 短选项 | 必填 | 说明 |
 |------|--------|------|------|
 | `--path` | `-p` | ✅* | owner 目录路径 |
-| `--key` | `-k` | ❌ | 私钥文件路径（缺省：内置默认密钥） |
+| `--key` | `-k` | ✅ | 私钥文件路径 |   
 | `--output` | `-o` | ❌ | 输出文件路径（缺省: `<owner>.ppk`） |
 | `--config` | `-c` | ✅* | 批量打包配置文件 |
 
@@ -115,7 +118,6 @@ potpacker verify -f package.ppk -k mykey.pub
 | 参数 | 短选项 | 必填 | 说明 |
 |------|--------|------|------|
 | `--file` | `-f` | ✅ | PPK 文件路径 |
-| `--key` | `-k` | ❌ | 公钥文件路径（缺省：内置默认公钥） |
 
 ## 目录结构要求
 
@@ -148,11 +150,12 @@ PPK 文件是自定义的容器格式，包含：
 
 ```
 ┌─────────────────────────────────────┐
-│  Header (96 bytes)                  │
+│  Header (128 bytes)                 │
 │  ├─ MAGIC: "PPK\x00"                │
 │  ├─ VERSION: 0x01                   │
 │  ├─ SIGN_ALGO: ED25519              │
 │  ├─ CONTENT_LEN: Zip 数据长度        │
+│  ├─ PUBLIC_KEY: 32 bytes ED25519公钥 │
 │  └─ SIGNATURE: 64 bytes 签名        │
 ├─────────────────────────────────────┤
 │  Body                               │
@@ -180,9 +183,9 @@ PPK 文件是自定义的容器格式，包含：
 
 ```bash
 # 快速开始
-$ potpacker -p ./potstack -v
+$ potpacker -p ./potstack -k potstack.key -v
 [INFO ] Scanning: ./potstack
-[WARN ] Using BUILT-IN default key for signing...
+[INFO ] Loaded private key: potstack.key
 [INFO ] Owner: potstack
 [INFO ] Matched: potstack/keeper
 [INFO ] Matched: potstack/repo
@@ -191,7 +194,7 @@ $ potpacker -p ./potstack -v
 ✓ Successfully created: potstack.ppk (2 directories, 3 files, 396 bytes compressed)
 
 $ potpacker verify -f potstack.ppk
-[WARN ] Using BUILT-IN default key for verification.
+[INFO ] Embedded Public Key: XYZ...
 ✓ Signature verification successful: potstack.ppk
 ```
 

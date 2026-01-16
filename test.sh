@@ -74,7 +74,7 @@ fi
 
 # 2.3 验证签名
 info "E2E: Verifying signature..."
-../target/release/potpacker verify -f single_output.ppk -k test_key.pub
+../target/release/potpacker verify -f single_output.ppk
 if [ $? -ne 0 ]; then
     error "Verification failed!"
     exit 1
@@ -97,32 +97,17 @@ if [ ! -f "dist/batch_output.ppk" ]; then
 fi
 
 # 验证批量打包的文件
-../target/release/potpacker verify -f dist/batch_output.ppk -k test_key.pub
+../target/release/potpacker verify -f dist/batch_output.ppk
 if [ $? -ne 0 ]; then
     error "Batch output verification failed!"
     exit 1
 fi
 
-# 2.5 测试默认密钥
-info "E2E: Testing Default Key..."
 
-# 使用默认密钥打包
-../target/release/potpacker -p my_owner -o default_key.ppk
-if [ ! -f "default_key.ppk" ]; then
-    error "Default key packaging failed!"
-    exit 1
-fi
 
-# 使用默认密钥验签
-../target/release/potpacker verify -f default_key.ppk
-if [ $? -ne 0 ]; then
-    error "Default key verification failed!"
-    exit 1
-fi
-
-# 2.6 测试文件篡改 (追加数据)
+# 2.5 测试文件篡改 (追加数据)
 info "E2E: Testing corrupted file (extra data)..."
-cp default_key.ppk corrupted.ppk
+cp dist/batch_output.ppk corrupted.ppk
 echo "junk" >> corrupted.ppk
 if ../target/release/potpacker verify -f corrupted.ppk; then
     error "Verification SHOULD fail for appended data, but passed!"
